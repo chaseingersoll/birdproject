@@ -1,0 +1,150 @@
+//Load all El Paso County Parks Data
+//Data is from 05/26/2023
+var parks = ee.FeatureCollection("projects/ges3060/assets/ElPasoCountyParks");
+//Filter for Bear Creek and Fountain Creek Regional Parks only
+var selectedParks = parks.filter(
+  ee.Filter.inList('PARKNAME', ['BEAR CREEK REGIONAL PARK', 'FOUNTAIN CREEK REGIONAL PARK'])
+);
+//Separate Bear Creek & Fountain Creek
+//The dataset includes ALL El Paso County Parks
+var bearcreek = selectedParks.filter(ee.Filter.eq('PARKNAME', 'BEAR CREEK REGIONAL PARK'));
+var fountaincreek = selectedParks.filter(ee.Filter.eq('PARKNAME', 'FOUNTAIN CREEK REGIONAL PARK'));
+//Add to map 
+Map.addLayer(bearcreek, {color: 'green'}, 'Bear Creek Regional Park');
+Map.addLayer(fountaincreek, {color: 'blue'}, 'Fountain Creek Regional Park');
+//Sentinel-2 summer 
+var s2_summer = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+  .filterBounds(bearcreek.merge(fountaincreek))
+  .filterDate('2024-05-01', '2024-08-01')   // peak-growing season
+  .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 20))
+  .median()
+  .clip(bearcreek.merge(fountaincreek)); // only puts imagery on both parks
+//Sentinel-2 winter
+var s2_winter = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+  .filterBounds(bearcreek.merge(fountaincreek))
+  .filterDate('2024-11-01', '2025-02-28')
+  .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 20))
+  .median()
+  .clip(bearcreek.merge(fountaincreek)); // only puts imagery on both parks
+//NDVI
+//Calculate SUMMER NDVI
+var ndvi_summer = s2_summer
+  .normalizedDifference(['B8', 'B4']) //ndvi equation, NDVI = NIR-RED/NIR+RED, B8 = NIR, B4 = RED
+  .rename('NDVI');
+//Calculate WINTER NDVI
+var ndvi_winter = s2_winter
+  .normalizedDifference(['B8', 'B4']) //ndvi equation, NDVI = NIR-RED/NIR+RED, B8 = NIR, B4 = RED
+  .rename('NDVI');
+var ndviVis = {
+  min: 0,
+  max: 1,
+  palette: ['brown', 'yellow', 'lightgreen', 'green', 'darkgreen'] //color palette 
+};
+//add layers to Bear Creek Map
+Map.addLayer(ndvi_summer.clip(bearcreek), ndviVis, 'Bear Creek Summer NDVI'); //summer
+Map.addLayer(ndvi_winter.clip(bearcreek), ndviVis, 'Bear Creek Winter NDVI'); //winter
+//add layers to Fountain Creek Map
+Map.addLayer(ndvi_summer.clip(fountaincreek), ndviVis, 'Fountain Creek Summer NDVI'); //summer
+Map.addLayer(ndvi_winter.clip(fountaincreek), ndviVis, 'Fountain Creek Winter NDVI'); //winter
+//NDVI Difference (Summer - Winter)
+var ndvi_diff = ndvi_summer.subtract(ndvi_winter);
+//Visualization for NDVI difference
+var diffVis = {
+  min: -0.5,
+  max: 0.5,
+  palette: ['red', 'white', 'green'] //color palette
+};
+//Add difference maps
+Map.addLayer(ndvi_diff.clip(bearcreek), diffVis, 'Bear Creek NDVI Difference'); //bear
+Map.addLayer(ndvi_diff.clip(fountaincreek), diffVis, 'Fountain Creek NDVI Difference'); //fountain
+
+// SUPERVISED LAND COVER CLASSIFICATION
+//Using SUMMER Sentinel-2 imagery
+//Extract pixels for training using Sentinel-2 SUMMER imagery
+var bands = ['B2','B3','B4','B8','B11','B12'];  // RGB, NIR, SWIR1, SWIR2
+var trainingPolys = forest
+  .merge(grassland)
+  .merge(shrubland)
+  .merge(water)
+  .merge(urban);
+var training = s2_summer.select(bands).sampleRegions({
+  collection: trainingPolys,
+  properties: ['landcover'],
+  scale: 10
+});
+//Train the classifier (Random Forest)
+var classifier = ee.Classifier.smileRandomForest(50).train({
+  features: training,
+  classProperty: 'landcover', //the polys made previously
+  inputProperties: bands
+});
+//Classify the SUMMER image
+var classified = s2_summer.select(bands).classify(classifier);
+//Color palette for land cover classes
+var palette = [
+  '006400', // forest
+  'c2e699', // grassland
+  '31a354', // shrubland
+  '0000ff', // water
+  'bdbdbd'  // urban
+];
+//Add classified maps to the map
+//Bear Creek Classified
+Map.addLayer(
+  classified.clip(bearcreek),
+  {min: 0, max: 4, palette: palette},
+  'Bear Creek Classified (Summer)'
+);
+//Fountain Creek Classified
+Map.addLayer(
+  classified.clip(fountaincreek),
+  {min: 0, max: 4, palette: palette},
+  'Fountain Creek Classified (Summer)'
+);
+
+//BEAR CREEK HISTOGRAM
+var chart_bear = ui.Chart.image.histogram({
+  image: classified,
+  region: bearcreek.geometry(),
+  scale: 10,
+  maxPixels: 1e13
+})
+.setOptions({
+  title: 'Land Cover Classification of Bear Creek',
+  hAxis: {
+    title: 'Class'
+  },
+  vAxis: {title: 'Count'},
+  colors: ['#006400'],  // dark green
+  legend: {position: 'none'}   // removes the legend
+
+});
+print(chart_bear);
+//FOUNTAIN CREEK HISTOGRAM
+var chart_fountain = ui.Chart.image.histogram({
+  image: classified,
+  region: fountaincreek.geometry(),
+  scale: 10,
+  maxPixels: 1e13
+})
+.setOptions({
+  title: 'Land Cover Classification of Fountain Creek',
+  hAxis: {
+    title: 'Class'
+  },
+  vAxis: {title: 'Count'},
+  colors: ['#006400'],   // dark green
+  legend: {position: 'none'}   // removes the legend
+
+});
+
+print(chart_fountain);
+
+
+
+
+
+
+
+
+
